@@ -78,6 +78,8 @@ header{position:relative}
 .mi{display:flex;align-items:center;gap:12px;width:100%;background:none;border:0;color:var(--text);font-size:15.5px;padding:12px;border-radius:9px;text-align:left}
 .mi:active{background:var(--btn)}
 .mi svg{color:var(--accent);flex:none}
+.mi .txt{display:flex;flex-direction:column;gap:2px}
+.mi .txt small{font-size:12px;color:var(--muted);line-height:1.3}
 .msep{height:1px;background:var(--line);margin:4px 10px}
 .sw{margin-left:auto;width:42px;height:25px;border-radius:13px;background:var(--line);position:relative;transition:background .2s;flex:none}
 .sw::after{content:'';position:absolute;top:2.5px;left:2.5px;width:20px;height:20px;border-radius:50%;background:#fff;transition:transform .2s;box-shadow:0 1px 3px rgba(0,0,0,.25)}
@@ -117,6 +119,7 @@ svg{display:block}
       <div class="msep"></div>
       <button class="mi" id="miSound"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5L6 9H3v6h3l5 4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/></svg>Sound<span class="sw" id="swSound"></span></button>
       <button class="mi" id="miDark"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>Dark mode<span class="sw" id="swDark"></span></button>
+      <button class="mi" id="miVisible"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg><span class="txt">Only flag visible conflicts<small>Don't check numbers against the solution</small></span><span class="sw" id="swVisible"></span></button>
     </div>
   </header>
   <div class="diffs" id="diffs"></div>
@@ -229,6 +232,11 @@ const SFX={
 function sfx(n){if(!soundOn)return;try{SFX[n]();}catch(e){}}
 function renderSound(){$('swSound').classList.toggle('on',soundOn);}
 renderSound();
+/* mistake-check mode: false = check against the solution (default), true = only conflicts visible on the board */
+let visibleOnly=false;try{visibleOnly=localStorage.getItem(KEY+'-visible')==='1';}catch(e){}
+function clash(i){const v=S.values[i];if(!v)return false;for(const j of PEERS[i])if(S.values[j]===v)return true;return false;}
+function isBad(i){return !S.puzzle[i]&&!!S.values[i]&&(visibleOnly?clash(i):S.values[i]!==S.solution[i]);}
+function isLocked(i){return !!S.puzzle[i]||(!visibleOnly&&!!S.values[i]&&S.values[i]===S.solution[i]);}
 const blocked=()=>!S||S.over||S.won||S.paused||modalOpen;
 
 /* ---------- build DOM ---------- */
@@ -253,11 +261,11 @@ DIFFS.forEach(([k,n])=>{
 /* ---------- render ---------- */
 function render(){
   if(!S)return;
-  const sel=S.sel,sv=sel>=0?S.values[sel]:0,selWrong=sel>=0&&sv&&sv!==S.solution[sel];
+  const sel=S.sel,sv=sel>=0?S.values[sel]:0,selWrong=sel>=0&&isBad(sel);
   for(let i=0;i<81;i++){
     const el=cells[i],v=S.values[i];
     let cls='cell'+el._base;
-    if(S.puzzle[i])cls+=' given';else if(v&&v!==S.solution[i])cls+=' wrong';
+    if(S.puzzle[i])cls+=' given';else if(isBad(i))cls+=' wrong';
     if(sel>=0){
       if(i===sel)cls+=' sel';
       else if(sv&&v===sv)cls+=(selWrong&&PEERSET[sel].has(i))?' conflict':' same';
@@ -272,7 +280,7 @@ function render(){
     if(el._h!==h){el.innerHTML=h;el._h=h;}
   }
   const cnt=new Array(10).fill(0);
-  for(let i=0;i<81;i++)if(S.values[i]&&S.values[i]===S.solution[i])cnt[S.values[i]]++;
+  for(let i=0;i<81;i++)if(S.values[i]&&!isBad(i))cnt[S.values[i]]++;
   nums.forEach((b,k)=>b.classList.toggle('done',cnt[k+1]>=9));
   $('mistakes').textContent=S.mistakes+'/3';
   $('score').textContent=S.score;
@@ -294,7 +302,7 @@ function clearPeerNotes(i,v,h){for(const j of PEERS[i])if(S.notes[j]&(1<<v)){h.p
 function input(v){
   if(blocked())return;const i=S.sel;
   if(i<0){toast('Select a cell first');return;}
-  if(S.puzzle[i]||(S.values[i]&&S.values[i]===S.solution[i]))return;
+  if(isLocked(i))return;
   if(S.notesMode){
     if(S.values[i])return;
     S.hist.push({i,v:0,n:S.notes[i],peers:[]});S.notes[i]^=1<<v;sfx('note');render();save();return;
@@ -302,8 +310,9 @@ function input(v){
   if(S.values[i]===v)return;
   const h={i,v:S.values[i],n:S.notes[i],peers:[]};
   S.values[i]=v;S.notes[i]=0;
-  if(v===S.solution[i]){
-    S.score+=D[S.diff].pts;clearPeerNotes(i,v,h);S.hist.push(h);sfx('place');
+  if(!isBad(i)){
+    if(!S.scored)S.scored=[];
+    if(!S.scored[i]){S.scored[i]=1;S.score+=D[S.diff].pts;}clearPeerNotes(i,v,h);S.hist.push(h);sfx('place');
     render();animV(i,'pop');checkUnits(i);checkWin();
   }else{
     S.mistakes++;S.hist.push(h);sfx('wrong');render();animV(i,'shake');
@@ -320,8 +329,7 @@ function undo(){
 }
 function erase(){
   if(blocked())return;const i=S.sel;
-  if(i<0||S.puzzle[i])return;
-  if(S.values[i]&&S.values[i]===S.solution[i])return;
+  if(i<0||isLocked(i))return;
   if(!S.values[i]&&!S.notes[i])return;
   S.hist.push({i,v:S.values[i],n:S.notes[i],peers:[]});S.values[i]=0;S.notes[i]=0;render();save();
 }
@@ -334,14 +342,14 @@ function hint(){
     if(!open.length)return;i=open[Math.random()*open.length|0];S.sel=i;
   }
   const v=S.solution[i],h={i,v:S.values[i],n:S.notes[i],peers:[]};
-  S.values[i]=v;S.notes[i]=0;clearPeerNotes(i,v,h);S.hist.push(h);S.hints--;sfx('place');
+  S.values[i]=v;S.notes[i]=0;clearPeerNotes(i,v,h);S.hist.push(h);S.hints--;if(!S.scored)S.scored=[];S.scored[i]=1;sfx('place');
   render();animV(i,'pop');checkUnits(i);checkWin();save();
 }
 function toggleNotes(){if(!S||S.over||S.won)return;S.notesMode=!S.notesMode;render();save();}
 function setPaused(p){if(!S||S.over||S.won)return;S.paused=p;render();save();}
 function checkUnits(i){
   const groups=[UNITS.r[R[i]],UNITS.c[C[i]],UNITS.b[B[i]]];let any=false;
-  for(const u of groups)if(u.every(j=>S.values[j]===S.solution[j])){
+  for(const u of groups)if(u.every(j=>visibleOnly?(S.values[j]&&!isBad(j)):S.values[j]===S.solution[j])){
     any=true;u.forEach(j=>{const d=Math.abs(R[j]-R[i])*35+Math.abs(C[j]-C[i])*35;if(!flashing.has(j)||flashing.get(j)>d)flashing.set(j,d);});
   }
   if(any){render();setTimeout(()=>{flashing.clear();render();},900);}
@@ -360,13 +368,13 @@ function newGame(diff){
   closeModal();$('loadOv').classList.add('show');
   setTimeout(()=>{
     const g=generate(diff);
-    S={diff,puzzle:g.puzzle,solution:g.solution,values:g.puzzle.slice(),notes:new Array(81).fill(0),mistakes:0,score:0,time:0,hints:3,notesMode:false,sel:-1,hist:[],over:false,won:false,paused:false};
+    S={diff,puzzle:g.puzzle,solution:g.solution,values:g.puzzle.slice(),notes:new Array(81).fill(0),mistakes:0,score:0,scored:[],time:0,hints:3,notesMode:false,sel:-1,hist:[],over:false,won:false,paused:false};
     $('loadOv').classList.remove('show');render();save();
   },40);
 }
 function restart(){
   closeModal();
-  Object.assign(S,{values:S.puzzle.slice(),notes:new Array(81).fill(0),mistakes:0,score:0,time:0,hints:3,notesMode:false,sel:-1,hist:[],over:false,won:false,paused:false});
+  Object.assign(S,{values:S.puzzle.slice(),notes:new Array(81).fill(0),mistakes:0,score:0,scored:[],time:0,hints:3,notesMode:false,sel:-1,hist:[],over:false,won:false,paused:false});
   render();save();
 }
 function inProgress(){return S&&!S.over&&!S.won&&S.hist.length>0;}
@@ -422,6 +430,7 @@ $('pauseBtn').addEventListener('click',()=>setPaused(!S.paused));
 $('playBtn').addEventListener('click',()=>setPaused(false));
 document.addEventListener('visibilitychange',()=>{if(document.hidden&&S&&!S.over&&!S.won){S.paused=true;render();save();}});
 document.addEventListener('keydown',e=>{
+  if((e.key==='Backspace'||e.key==='Delete')&&!(e.target&&e.target.matches&&e.target.matches('input,textarea,[contenteditable]')))e.preventDefault();
   if(!S||modalOpen)return;
   const k=e.key;
   if(k>='1'&&k<='9'){input(+k);return;}
@@ -457,6 +466,9 @@ $('miRestart').addEventListener('click',()=>{closeMenu();if(!S)return;
   if(!S.hist.length&&!S.over&&!S.won){toast('Nothing to restart yet');return;}
   modal('<h2>Restart puzzle?</h2><p>This clears your numbers, notes, mistakes and timer for this puzzle.</p><button class="mbtn primary" data-a="restart">Restart</button><button class="mbtn muted" data-a="close">Cancel</button>');});
 $('miSound').addEventListener('click',()=>{soundOn=!soundOn;try{localStorage.setItem(KEY+'-sound',soundOn?'1':'0');}catch(e){}renderSound();if(soundOn)sfx('place');});
+function renderVisible(){$('swVisible').classList.toggle('on',visibleOnly);}
+renderVisible();
+$('miVisible').addEventListener('click',()=>{visibleOnly=!visibleOnly;try{localStorage.setItem(KEY+'-visible',visibleOnly?'1':'0');}catch(e){}renderVisible();render();});
 $('miDark').addEventListener('click',()=>{dark=!dark;applyTheme(dark);try{localStorage.setItem(KEY+'-dark',dark?'1':'0');}catch(e){}});
 
 /* start */
